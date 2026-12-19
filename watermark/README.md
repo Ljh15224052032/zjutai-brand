@@ -49,3 +49,8 @@ python D:/Code-Rebuild/1-projects/zjutai/zjutai-brand/watermark/watermark.py <�
 - 水印图存到 `assets/wm/`，文章构建脚本会把 `wm/` 优先于原图打包进 preview。
 - 不要给已经加过框的图再跑一遍，会套两层框。
 - 想微调：`--height-ratio 0.036` 改 logo 大小；要改留白比例改 `watermark.py` 顶部的 `MAT_RATIO` / `STRIP_GAP_RATIO`。
+## 效果示例
+
+- 白框（默认）：xamples/light.jpg（白框 + 深色 logo）
+- 黑框（--theme dark）：xamples/dark.jpg（黑框 + 白色 logo）
+
