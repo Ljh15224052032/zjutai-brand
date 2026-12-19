@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
 """ZJUT AI 照片水印 / 卡片工作流
 
-默认把照片放进白框里：四周留白 + 底部一条较宽的白色标签带，
-标签带左侧放协会官方横版深色 logo（自带品牌字体，不用手动打字）。
+默认「徕卡 15U 式底栏」：照片原幅铺满、不加侧边和顶边白框，
+只在照片下方接一条白色留白区，居中放协会官方横版深色 logo 与一行极小活动信息。
 不遮挡照片内容，也不改照片颜色、不加时间。
 
 用法:
     python watermark.py <照片或目录> [-o 输出目录]
     python watermark.py <照片目录>                        # 每张图旁生成 *_wm.jpg
     python watermark.py <照片目录> -o out/                # 输出到 out/
-    python watermark.py <照片目录> --theme dark           # 黑框 + 白色 logo（可选）
-    python watermark.py <照片目录> --style overlay        # 旧版：logo 直接叠在照片左下角
+    python watermark.py <照片目录> -o out/ --date "2026.11.29 — 12.13" --place "浙江工业大学朝晖校区"
+    python watermark.py <照片目录> -o out/ --style frame   # 白框 + 底部标签带
+    python watermark.py <照片目录> -o out/ --style overlay # logo 直接叠在照片左下角
 """
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGO_LIGHT = ROOT / "logo" / "zjutai-horizontal-dark-2x.png"   # 白底用深色 logo
@@ -25,11 +26,24 @@ LOGO_DARK = ROOT / "logo" / "zjutai-horizontal-white-2x.png"   # 黑底/照片�
 
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
-# ---- 画框模式（默认）----
-MAT_RATIO = 0.028            # 左 / 右 / 上留白占照片宽度的比例
-STRIP_GAP_RATIO = 0.030      # 照片下沿到 logo 的间距（占照片高度）
-LOGO_HEIGHT_RATIO = 0.042    # logo 高度占照片高度的比例
-STRIP_BOTTOM_RATIO = 0.030   # logo 下方留白（占照片高度）
+F_YAHEI = r"C:\Windows\Fonts\msyh.ttc"
+F_ARIAL = r"C:\Windows\Fonts\arial.ttf"
+
+# ---- 底栏模式（默认，徕卡 15U 式）----
+STRIP_HEIGHT_RATIO = 0.155   # 底部白色留白区占照片高度的比例
+STRIP_BG = (255, 255, 255)
+STRIP_LOGO_WIDTH_RATIO = 0.285  # logo 宽占照片宽度的比例
+STRIP_TEXT_RATIO = 0.0120    # 副行字号占照片宽度的比例
+STRIP_TEXT_COLOR = (138, 138, 138)
+STRIP_TEXT_TRACKING_RATIO = 0.0015
+DEFAULT_DATE = "2026.11.29 — 12.13"
+DEFAULT_PLACE = "浙江工业大学朝晖校区"
+
+# ---- 画框模式（--style frame）----
+MAT_RATIO = 0.028
+STRIP_GAP_RATIO = 0.030
+FRAME_LOGO_HEIGHT_RATIO = 0.042
+STRIP_BOTTOM_RATIO = 0.030
 THEMES = {
     "light": {"bg": (255, 255, 255), "logo": LOGO_LIGHT},
     "dark": {"bg": (17, 17, 17), "logo": LOGO_DARK},
@@ -56,10 +70,71 @@ def smoothstep(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
+def paste_logo(canvas: Image.Image, logo: Image.Image, x: int, y: int, width: int) -> int:
+    h = round(width * logo.height / logo.width)
+    mark = logo.resize((width, h), Image.LANCZOS)
+    canvas.paste(mark, (x, y), mark)
+    return h
+
+
+def draw_tracked(d: ImageDraw.ImageDraw, x: float, y: float, text: str, font, fill,
+                 tracking: float = 0, anchor: str = "la") -> float:
+    widths = [d.textlength(ch, font=font) for ch in text]
+    total = sum(widths) + tracking * max(0, len(text) - 1)
+    if anchor == "ra":
+        x -= total
+    elif anchor == "ma":
+        x -= total / 2
+    for ch, wd in zip(text, widths):
+        d.text((x, y), ch, font=font, fill=fill)
+        x += wd + tracking
+    return total
+
+
+def load_font(path: str, size: int):
+    try:
+        return ImageFont.truetype(path, size)
+    except OSError:
+        return ImageFont.load_default()
+
+
+# ---------------------------------------------------------------- strip mode
+def apply_strip(src: Path, dst: Path, *, date: str = DEFAULT_DATE,
+                place: str = DEFAULT_PLACE) -> None:
+    """照片原幅铺满，仅在照片下方接一条白色留白区（无左右/顶部边框）。"""
+    photo = Image.open(src).convert("RGB")
+    w, h = photo.size
+
+    strip_h = max(56, round(h * STRIP_HEIGHT_RATIO))
+    canvas = Image.new("RGB", (w, h + strip_h), STRIP_BG)
+    canvas.paste(photo, (0, 0))
+    d = ImageDraw.Draw(canvas)
+
+    logo = load_logo(LOGO_LIGHT)
+    logo_w = round(w * STRIP_LOGO_WIDTH_RATIO)
+    lh = round(logo_w * logo.height / logo.width)
+
+    text = f"{date}  ·  {place}".strip(" ·")
+    f_sub = load_font(F_YAHEI if any(ord(c) > 127 for c in text) else F_ARIAL,
+                      round(w * STRIP_TEXT_RATIO))
+    bbox = d.textbbox((0, 0), text, font=f_sub)
+    sh = bbox[3] - bbox[1]
+    gap = round(w * 0.013)
+    block = lh + gap + sh
+    y_logo = h + max(0, (strip_h - block) // 2)
+
+    paste_logo(canvas, logo, (w - logo_w) // 2, y_logo, logo_w)
+    if text:
+        draw_tracked(d, w // 2, y_logo + lh + gap - bbox[1], text, f_sub,
+                     STRIP_TEXT_COLOR, tracking=round(w * STRIP_TEXT_TRACKING_RATIO), anchor="ma")
+
+    canvas.save(dst, quality=JPEG_QUALITY, subsampling=0, optimize=True)
+
+
 # ---------------------------------------------------------------- frame mode
 def apply_frame(src: Path, dst: Path, *, theme: str = "light",
                 mat_ratio: float = MAT_RATIO,
-                logo_height_ratio: float = LOGO_HEIGHT_RATIO) -> None:
+                logo_height_ratio: float = FRAME_LOGO_HEIGHT_RATIO) -> None:
     photo = Image.open(src).convert("RGB")
     w, h = photo.size
     cfg = THEMES[theme]
@@ -81,10 +156,7 @@ def apply_frame(src: Path, dst: Path, *, theme: str = "light",
     canvas.paste(photo, (pad, pad))
 
     mark = logo.resize((logo_w, logo_h), Image.LANCZOS)
-    lx = pad
-    ly = pad + h + gap
-    canvas.paste(mark, (lx, ly), mark)
-
+    canvas.paste(mark, (pad, pad + h + gap), mark)
     canvas.save(dst, quality=JPEG_QUALITY, subsampling=0, optimize=True)
 
 
@@ -116,12 +188,11 @@ def add_scrim(img: Image.Image, logo_box: tuple[int, int, int, int]) -> None:
     img.paste(Image.new("RGB", (w, h), (0, 0, 0)), (0, 0), mask)
 
 
-def apply_overlay(src: Path, dst: Path, *, theme: str = "light",
-                  height_ratio: float = OVERLAY_LOGO_HEIGHT_RATIO,
+def apply_overlay(src: Path, dst: Path, *, height_ratio: float = OVERLAY_LOGO_HEIGHT_RATIO,
                   margin_ratio: float = OVERLAY_MARGIN_RATIO) -> None:
     img = Image.open(src).convert("RGB")
     w, h = img.size
-    logo = load_logo(LOGO_DARK)  # 照片上始终用白色 logo
+    logo = load_logo(LOGO_DARK)
 
     target_h = max(18, round(h * height_ratio))
     target_w = round(target_h * logo.width / logo.height)
@@ -140,16 +211,16 @@ def apply_overlay(src: Path, dst: Path, *, theme: str = "light",
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="给 ZJUT AI 活动照片加协会白框 + 横版 logo 标签")
+    ap = argparse.ArgumentParser(description="给 ZJUT AI 活动照片加协会底栏 / 水印")
     ap.add_argument("input", help="照片文件或目录")
     ap.add_argument("-o", "--output", default=None,
                     help="输出目录（默认在每张图旁生成 *_wm.jpg）")
+    ap.add_argument("--style", choices=["strip", "frame", "overlay"], default="strip",
+                    help="strip=底栏（默认，徕卡 15U 式），frame=白框+标签带，overlay=左下角叠图")
     ap.add_argument("--theme", choices=["light", "dark"], default="light",
-                    help="light=白框深色 logo（默认），dark=黑框白色 logo")
-    ap.add_argument("--style", choices=["frame", "overlay"], default="frame",
-                    help="frame=白框 + 底部标签带（默认），overlay=logo 直接叠在照片左下角")
-    ap.add_argument("--height-ratio", type=float, default=None,
-                    help="logo 高度占照片高度的比例（默认 frame 0.042 / overlay 0.050）")
+                    help="仅 frame 模式：light 白框 / dark 黑框")
+    ap.add_argument("--date", default=DEFAULT_DATE, help="底栏副行日期文字")
+    ap.add_argument("--place", default=DEFAULT_PLACE, help="底栏副行地点文字")
     args = ap.parse_args()
 
     inp = Path(args.input)
@@ -165,12 +236,12 @@ def main() -> None:
     for f in files:
         dst = (out_dir / f"{f.stem}.jpg") if out_dir else f.with_name(f"{f.stem}_wm.jpg")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if args.style == "frame":
-            apply_frame(f, dst, theme=args.theme,
-                        logo_height_ratio=args.height_ratio or LOGO_HEIGHT_RATIO)
+        if args.style == "strip":
+            apply_strip(f, dst, date=args.date, place=args.place)
+        elif args.style == "frame":
+            apply_frame(f, dst, theme=args.theme)
         else:
-            apply_overlay(f, dst, theme=args.theme,
-                          height_ratio=args.height_ratio or OVERLAY_LOGO_HEIGHT_RATIO)
+            apply_overlay(f, dst)
         print(f"{f} -> {dst}")
 
 
